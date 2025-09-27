@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>🐍 Con Rắn (bản to, tự chạy)</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    :root{ --bg1:#1e3c72; --bg2:#2a5298; --panel:#0f1724; --accent:#10b981; --danger:#ef4444 }
+    html,body{height:100%;margin:0;font-family:Inter,Arial,sans-serif;background:linear-gradient(135deg,var(--bg1),var(--bg2));color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;padding:18px}
+    h1{margin:6px 0 12px;font-size:22px}
+    #wrap{width:100%;max-width:720px;background:rgba(0,0,0,0.12);padding:14px;border-radius:12px;box-shadow:0 8px 30px rgba(2,6,23,0.5)}
+    canvas{background:var(--panel);display:block;margin:10px auto;border-radius:10px;border:4px solid rgba(255,255,255,0.06)}
+    #ui{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:6px 8px}
+    .left{display:flex;gap:10px;align-items:center}
+    button{background:#111827;color:#fff;border:0;padding:8px 12px;border-radius:8px;cursor:pointer;box-shadow:0 4px 10px rgba(2,6,23,0.4)}
+    button.primary{background:var(--accent)}
+    button.warn{background:var(--danger)}
+    #scoreboard{font-size:16px}
+    .hint{font-size:13px;color:#d1d5db}
+    @media(max-width:520px){ canvas{width:320px;height:320px} }
+  </style>
+</head>
+<body>
+  <h1>🐍 Con Rắn — Tự chạy (mạng & offline)</h1>
+  <div id="wrap">
+    <div id="ui">
+      <div class="left">
+        <button id="btnPause">⏸️ Tạm dừng</button>
+        <button id="btnRestart" class="primary">🔄 Chơi lại</button>
+        <div class="hint">Điều khiển: phím mũi tên / WASD</div>
+      </div>
+      <div id="scoreboard">Điểm: <strong id="score">0</strong> | Kỷ lục: <strong id="high">0</strong></div>
+    </div>
+
+    <canvas id="gameCanvas" width="600" height="600"></canvas>
+
+    <div style="margin-top:8px;font-size:13px;color:#d1d5db">
+      Rắn bắt đầu dài 4 ô. Ăn mồi đỏ để dài ra — tốc độ tăng theo điểm.
+    </div>
+  </div>
+
+  <!-- sounds (tiny silent WAVs as placeholders) -->
+  <audio id="eatSound" src="data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA="></audio>
+  <audio id="dieSound" src="data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA="></audio>
+
+<script>
+(() => {
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+  const box = 30;                    // kích thước ô (lớn hơn)
+  const cols = Math.floor(canvas.width / box);
+  const rows = Math.floor(canvas.height / box);
+
+  // rắn dài sẵn 4 ô, đầu hướng sang phải
+  let snake = [
+    {x: 9*box, y: 10*box},
+    {x: 8*box, y: 10*box},
+    {x: 7*box, y: 10*box},
+    {x: 6*box, y: 10*box}
+  ];
+
+  let direction = 'RIGHT'; // mặc định: rắn tự chạy sang phải
+  let nextDirection = direction;
+  let food = {x:0,y:0};
+  let score = 0;
+  let speed = 140; // ms
+  let game = null;
+  let running = true;
+
+  const scoreEl = document.getElementById('score');
+  const highEl = document.getElementById('high');
+  const eatSound = document.getElementById('eatSound');
+  const dieSound = document.getElementById('dieSound');
+  const btnPause = document.getElementById('btnPause');
+  const btnRestart = document.getElementById('btnRestart');
+
+  // đặt mồi ở vị trí không trùng thân rắn
+  function placeFood(){
+    let ok=false;
+    while(!ok){
+      const fx = Math.floor(Math.random()*cols) * box;
+      const fy = Math.floor(Math.random()*rows) * box;
+      ok = !snake.some(s => s.x === fx && s.y === fy);
+      if(ok){ food.x = fx; food.y = fy; break; }
+    }
+  }
+
+  function resetGame(){
+    snake = [
+      {x: 9*box, y: 10*box},
+      {x: 8*box, y: 10*box},
+      {x: 7*box, y: 10*box},
+      {x: 6*box, y: 10*box}
+    ];
+    direction = 'RIGHT';
+    nextDirection = direction;
+    score = 0;
+    speed = 140;
+    running = true;
+    updateScore();
+    placeFood();
+    startLoop();
+  }
+
+  function updateScore(){
+    scoreEl.textContent = score;
+    const high = Number(localStorage.getItem('snake_high') || 0);
+    highEl.textContent = high;
+  }
+
+  function drawGrid(){
+    // nhẹ nhàng vẽ background grid để dễ nhìn (không bắt buộc)
+    ctx.fillStyle = '#081013';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.strokeStyle = 'rgba(255,255,255,0.02)';
+    for(let i=0;i<=cols;i++){
+      ctx.beginPath(); ctx.moveTo(i*box,0); ctx.lineTo(i*box,canvas.height); ctx.stroke();
+    }
+    for(let j=0;j<=rows;j++){
+      ctx.beginPath(); ctx.moveTo(0,j*box); ctx.lineTo(canvas.width,j*box); ctx.stroke();
+    }
+  }
+
+  function draw(){
+    if(!running) return;
+    // áp dụng nextDirection (để tránh đổi hai lần trong 1 tick)
+    direction = nextDirection;
+
+    // vẽ nền
+    drawGrid();
+
+    // vẽ mồi
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(food.x + 2, food.y + 2, box-4, box-4);
+
+    // vẽ rắn
+    for(let i=0;i<snake.length;i++){
+      const s = snake[i];
+      ctx.fillStyle = (i===0) ? '#34d399' : '#10b981';
+      ctx.fillRect(s.x + 1, s.y + 1, box-2, box-2);
+      // nhẹ viền
+      ctx.strokeStyle = 'rgba(0,0,0,0.3)';
+      ctx.strokeRect(s.x + 1, s.y + 1, box-2, box-2);
+    }
+
+    // tính toạ độ đầu mới
+    let headX = snake[0].x;
+    let headY = snake[0].y;
+    if(direction === 'LEFT') headX -= box;
+    if(direction === 'UP') headY -= box;
+    if(direction === 'RIGHT') headX += box;
+    if(direction === 'DOWN') headY += box;
+
+    const newHead = {x: headX, y: headY};
+
+    // kiểm tra va chạm với tường hoặc thân
+    const hitWall = headX < 0 || headY < 0 || headX >= canvas.width || headY >= canvas.height;
+    const hitBody = snake.some(segment => segment.x === newHead.x && segment.y === newHead.y);
+
+    if(hitWall || hitBody){
+      // game over
+      running = false;
+      clearInterval(game);
+      dieSound.currentTime = 0; try{ dieSound.play(); }catch(e){}
+      // update highscore
+      const prevHigh = Number(localStorage.getItem('snake_high') || 0);
+      if(score > prevHigh) localStorage.setItem('snake_high', score);
+      updateScore();
+      setTimeout(()=> {
+        alert('Game over! Điểm của bạn: ' + score + '\\nNhấn Chơi lại để bắt đầu ván mới.');
+      }, 60);
+      return;
+    }
+
+    // nếu ăn mồi
+    if(newHead.x === food.x && newHead.y === food.y){
+      snake.unshift(newHead); // thêm đầu, không pop => dài hơn
+      score++;
+      try{ eatSound.currentTime = 0; eatSound.play(); }catch(e){}
+      // tăng tốc mỗi 5 điểm (giới hạn)
+      if(score % 5 === 0 && speed > 60){
+        speed = Math.max(60, speed - 10);
+        clearInterval(game);
+        startLoop();
+      }
+      placeFood();
+      updateScore();
+    } else {
+      snake.pop();        // bỏ đuôi
+      snake.unshift(newHead); // thêm đầu
+    }
+  }
+
+  function startLoop(){
+    clearInterval(game);
+    game = setInterval(draw, speed);
+    running = true;
+  }
+
+  // xử lý phím: Arrow keys và WASD; chống rẽ ngược
+  function handleKey(e){
+    const k = e.key;
+    if(k === 'ArrowLeft' || k === 'a' || k === 'A'){
+      if(direction !== 'RIGHT') nextDirection = 'LEFT';
+      e.preventDefault();
+    } else if(k === 'ArrowUp' || k === 'w' || k === 'W'){
+      if(direction !== 'DOWN') nextDirection = 'UP';
+      e.preventDefault();
+    } else if(k === 'ArrowRight' || k === 'd' || k === 'D'){
+      if(direction !== 'LEFT') nextDirection = 'RIGHT';
+      e.preventDefault();
+    } else if(k === 'ArrowDown' || k === 's' || k === 'S'){
+      if(direction !== 'UP') nextDirection = 'DOWN';
+      e.preventDefault();
+    } else if(k === ' '){ // space để tạm dừng
+      togglePause();
+      e.preventDefault();
+    }
+  }
+
+  function togglePause(){
+    if(running){
+      running = false;
+      clearInterval(game);
+      btnPause.textContent = '▶️ Tiếp tục';
+    } else {
+      running = true;
+      startLoop();
+      btnPause.textContent = '⏸️ Tạm dừng';
+    }
+  }
+
+  // bắt đầu
+  placeFood();
+  updateScore();
+  startLoop();
+
+  // event listeners
+  document.addEventListener('keydown', handleKey);
+  btnPause.addEventListener('click', togglePause);
+  btnRestart.addEventListener('click', ()=>{ clearInterval(game); resetGame(); btnPause.textContent = '⏸️ Tạm dừng'; });
+
+  // giúp người dùng trên thiết bị cảm ứng: tạo 4 nút ẩn/hiện nếu cần
+  // (nếu bạn muốn, mình có thể bật thêm nút touch control)
+})();
+</script>
+</body>
+</html>
+
